@@ -74,7 +74,7 @@ export function makeScorer(D) {
     return goals;
   }
   function scoreRound(r, pid) {
-    const p = getPred(r, pid); const status = p.status || (r.calcolata ? 'mancato' : '');
+    const p = getPred(r, pid); const status = p.status || (r.calcolata || (r.deadline && new Date(r.deadline) < new Date()) ? 'mancato' : '');
     const base = { state: status || 'vuoto', total: 0, x12: 0, hits: 0, valid: 0, golden: false, exact: 0, exactHits: 0, sc: 0, scored: 0 };
     if (status === 'mancato') return { ...base, state: 'mancato', total: -50, x12: -50 };
     if (status !== 'consegnato') return base;

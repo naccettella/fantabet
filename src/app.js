@@ -52,6 +52,8 @@ function ensurePred(r,pid){
 /* the owner sees delivered slips and confirmed rounds locked too, until they unlock that slip on this device */
 const ownerUnlocked={};const ukey=(r,pid)=>r.num+'/'+pid;
 const pastDl=r=>!!(r.deadline&&new Date(r.deadline)<new Date());
+/* stato della schedina: chi non ha consegnato entro la scadenza risulta «non consegnata» (−50) da solo */
+const stOf=(r,pid)=>getPred(r,pid).status||(r.calcolata||pastDl(r)?'mancato':'');
 /* other players' slips stay hidden, from the owner too, until everyone has delivered (or the deadline passes, or the round is calculated) */
 const revealed=r=>!!r.calcolata||pastDl(r)||PIDS.every(q=>getPred(r,q).status==='consegnato');
 const canSee=(r,pid)=>revealed(r)||pid===myPid()||(me.owner&&!memberOf(pid));
@@ -111,7 +113,7 @@ function scorerDone(r,name){const t=teamOfScorer(name);const k=x=>tokens(x).join
   return r.matches.every(m=>m.nullo||validMatch(m))}
 function scoreRound(r,pid){
   const p=getPred(r,pid);
-  const status=p.status||(r.calcolata?'mancato':'');
+  const status=p.status||(r.calcolata||pastDl(r)?'mancato':'');
   const base={state:status||'vuoto',total:0,x12:0,hits:0,valid:0,golden:false,exact:0,exactHits:0,exactRows:[],sc:0,scRows:[],combo:false,x12rows:[]};
   if(status==='mancato')return{...base,state:'mancato',total:-50,x12:-50};
   if(status!=='consegnato')return base;
@@ -494,10 +496,10 @@ function viewPreds(r,n){
   if(!me.owner&&(hide||!PIDS.includes(ui.player)))ui.player=mine;
   const pid=PIDS.includes(ui.player)?ui.player:(mine||PIDS[0]);const pasteBox=()=>'';const p=getPred(r,pid);const lock=slipLocked(r,pid);const dis=lock?'disabled':'';
   const linked=!!memberOf(pid);const cl=clashes(r,pid);
-  const stChip=q=>{const g=getPred(r,q);return g.status==='consegnato'?' ✓':g.status==='mancato'?' ✕':''};
+  const stChip=q=>{const st=stOf(r,q);return st==='consegnato'?' ✓':st==='mancato'?' ✕':''};
   let h='';
   if(me.owner||!hide)h+=`<div class="players" role="tablist" aria-label="Partecipanti">${PIDS.map(q=>`<button data-act="player" data-p="${q}" aria-pressed="${q===pid}">${esc(pname(q))}${stChip(q)}</button>`).join('')}</div>`;
-  else h+=`<div class="row small muted">${PIDS.filter(q=>q!==mine).map(q=>`<span class="chip ${getPred(r,q).status==='consegnato'?'ok':''}">${esc(pname(q))} · ${getPred(r,q).status==='consegnato'?'consegnata':'in attesa'}</span>`).join('')}<span>Le schedine degli altri si vedono quando hanno consegnato tutti.</span></div>`;
+  else h+=`<div class="row small muted">${PIDS.filter(q=>q!==mine).map(q=>`<span class="chip ${stOf(r,q)==='consegnato'?'ok':stOf(r,q)==='mancato'?'bad':''}">${esc(pname(q))} · ${stOf(r,q)==='consegnato'?'consegnata':stOf(r,q)==='mancato'?'non consegnata':'in attesa'}</span>`).join('')}<span>Le schedine degli altri si vedono quando hanno consegnato tutti.</span></div>`;
   if(!canSee(r,pid))return h+hiddenSlip(r,pid);
   h+=`<section class="sheet"><div class="row spread"><h3>Schedina di ${esc(pname(pid))}</h3></div>`;
   if(me.owner&&(p.consegnata||(r.calcolata&&p.status)||pastDl(r))){const ul=!!ownerUnlocked[ukey(r,pid)];
@@ -507,7 +509,8 @@ function viewPreds(r,n){
   else if(!lock&&linked&&p.status!=='mancato')h+=`<div class="small muted">Bozza: ogni tocco si salva da solo. Quando hai finito premi «Consegna schedina»: dopo non potrai più modificarla.</div>`;
   else if(lock&&!p.status)h+=`<div class="small neg">${r.calcolata||!open?'Schedina non consegnata in tempo.':'Schedina non modificabile.'}</div>`;
   if(me.owner&&!linked)h+=`<div class="small muted">Giocatore senza account: la schedina la compili tu. Ogni tocco si salva da solo.</div>`;
-  if(me.owner)h+=`<div class="seg">${[['consegnato','Consegnata'],['mancato','Non consegnata (−50)']].map(([k,l])=>`<button data-act="status" data-k="${k}" aria-pressed="${p.status===k}" ${dis}>${l}</button>`).join('')}</div>`;
+  if(me.owner)h+=`<div class="seg">${[['consegnato','Consegnata'],['mancato','Non consegnata (−50)']].map(([k,l])=>`<button data-act="status" data-k="${k}" aria-pressed="${(p.status||stOf(r,pid))===k}" ${dis}>${l}</button>`).join('')}</div>`;
+  if(me.owner&&!p.status&&stOf(r,pid)==='mancato')h+=`<div class="small neg">Non consegnata entro la scadenza: −50 in automatico. Se te l'ha data in tempo, inseriscila e premi «Consegnata».</div>`;
   if(p.status==='mancato'){h+=`<div class="small muted">Mancata consegna: −50 punti, come fare 0 su 10.</div></section>`;return h+pasteBox()}
   h+=`<div class="slip"><span></span><span class="hdr" style="text-align:left">Partita</span><span class="hdr">1</span><span class="hdr">X</span><span class="hdr">2</span><span class="hdr">Esito</span>`;
   r.matches.forEach((m,i)=>{const v=validMatch(m);const out=v?outcome(m):null;
@@ -532,8 +535,8 @@ function viewPreds(r,n){
     h+=`<section class="sheet"><div class="row">${ui.confirmDeliver?`<span>${missing?`Mancano ${missing} esiti 1X2. `:''}Dopo la consegna la schedina non sarà più modificabile. Confermi?</span><button class="btn primary" data-act="deliver-yes">Consegna</button><button class="btn" data-act="deliver-no">Annulla</button>`:`<button class="btn primary" data-act="deliver">Consegna schedina</button>${r.deadline?`<span class="small muted">entro ${esc(fmtDeadline(r.deadline))}</span>`:''}`}</div></section>`}
   return h+pasteBox()}
 /* what everyone sees of a slip that is still hidden: only whether it was delivered; the owner can hand it back */
-function hiddenSlip(r,pid){const p=getPred(r,pid);const done=p.status==='consegnato';
-  let h=`<section class="sheet"><h3>Schedina di ${esc(pname(pid))}</h3><div class="row"><span class="chip ${done?'ok':''}">${done?'Consegnata'+(p.consegnata?' '+esc(fmtDeadline(p.consegnata)):''):'In attesa'}</span><span class="small muted">I pronostici si vedono quando hanno consegnato tutti.</span></div>`;
+function hiddenSlip(r,pid){const p=getPred(r,pid);const done=p.status==='consegnato',miss=!done&&stOf(r,pid)==='mancato';
+  let h=`<section class="sheet"><h3>Schedina di ${esc(pname(pid))}</h3><div class="row"><span class="chip ${done?'ok':miss?'bad':''}">${done?'Consegnata'+(p.consegnata?' '+esc(fmtDeadline(p.consegnata)):''):miss?'Non consegnata':'In attesa'}</span><span class="small muted">I pronostici si vedono quando hanno consegnato tutti.</span></div>`;
   if(me.owner&&done)h+=`<div class="row">${ui.confirmUnlock?`<span class="small">Ridare la schedina a ${esc(pname(pid))}? Dovrà consegnarla di nuovo.</span><button class="btn danger" data-act="unlock-yes">Riapri al giocatore</button><button class="btn" data-act="unlock-no">Annulla</button>`:`<button class="btn" data-act="unlock">Riapri al giocatore</button>`}</div>`;
   return h+`</section>`}
 
