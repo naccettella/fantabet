@@ -47,9 +47,16 @@ jobs:
           # il turno successivo aspetta che il precedente abbia finito di spegnersi
           if [ "${{ inputs.catena }}" = "si" ]; then sleep 60; fi
           # un turno appena fermato a mano risulta "in corso" ancora per qualche secondo: si ricontrolla per 2 minuti
+          # conta gli altri turni accesi partiti prima di me (anche uno rimasto in coda per ore e partito dopo
+          # un turno più nuovo si accorge così che la staffetta è già accesa)
+          avvio() { gh api repos/$GH_REPO/actions/runs/$1/jobs --jq '[.jobs[].started_at // empty] | min // empty'; }
+          mio=$(avvio ${{ github.run_id }})
           for i in 1 2 3 4 5; do
-            altri=$(gh run list --workflow aggiorna-risultati.yml --status in_progress --limit 20 \
-              --json databaseId --jq '[.[] | select(.databaseId < ${{ github.run_id }})] | length')
+            altri=0
+            for id in $(gh api "repos/$GH_REPO/actions/workflows/aggiorna-risultati.yml/runs?status=in_progress&per_page=20" \
+                --jq ".workflow_runs[] | select(.id != ${{ github.run_id }}) | .id"); do
+              t=$(avvio $id); if [ -n "$t" ] && [[ "$t" < "$mio" ]]; then altri=$((altri+1)); fi
+            done
             [ "$altri" -eq 0 ] && break
             [ "$i" -lt 5 ] && sleep 30
           done
@@ -92,4 +99,27 @@ jobs:
           [ "$errori" -eq 0 ]
       - if: ${{ !cancelled() && steps.turno.outputs.accesa == 'no' && github.ref_name == 'main' }}
         name: Passa il testimone al turno successivo
-        run: gh workflow run aggiorna-risultati.yml --ref main -f catena=si
+        # a volte GitHub lascia il turno nuovo "in coda" per ore (è successo il 7 dicembre): si controlla
+        # che parta davvero, altrimenti lo si annulla e si riprova
+        run: |
+          for tent in 1 2 3; do
+            prima=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+            gh workflow run aggiorna-risultati.yml --ref main -f catena=si
+            id=""
+            for i in $(seq 12); do
+              sleep 10
+              id=$(gh api "repos/$GH_REPO/actions/workflows/aggiorna-risultati.yml/runs?event=workflow_dispatch&per_page=5" \
+                --jq "[.workflow_runs[] | select(.created_at >= \"$prima\" and .id != ${{ github.run_id }})][0].id // empty")
+              [ -n "$id" ] && break
+            done
+            if [ -n "$id" ]; then
+              for i in $(seq 24); do
+                st=$(gh api repos/$GH_REPO/actions/runs/$id --jq .status)
+                case "$st" in queued|pending|waiting|requested) sleep 15 ;; *) echo "Turno successivo partito: $id"; exit 0 ;; esac
+              done
+              echo "Il turno $id è rimasto in coda 6 minuti: lo annullo e riprovo."
+              gh api -X POST repos/$GH_REPO/actions/runs/$id/cancel || true
+            fi
+          done
+          echo "ERRORE: il turno successivo non parte. Il controllo orario di riserva riproverà."
+          exit 1
